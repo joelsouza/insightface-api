@@ -55,7 +55,7 @@ NEW_RELIC_ENVIRONMENT=production       # Optional: newrelic.ini section to apply
 ### Observability
 
 The production Quart application is wrapped by the New Relic agent. It names
-transactions by route and ignores the `/up` Docker probe. Each `/represent`
+transactions by route and ignores the `/up` and `/health` probes. Each `/represent`
 request emits one `FaceRepresent` event with request, image, pipeline, queue,
 and response data. New Relic forwards application logs with `request_id` and
 `input_mode` fields.

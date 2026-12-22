@@ -87,8 +87,9 @@ ENV OMP_NUM_THREADS=1 \
 # Switch to non-root user
 USER appuser
 
-# Health check - waits for model to load (models are baked in, so this is fast)
+# Health check. /health returns 503 when the model failed to load; /up only
+# says that the process is alive.
 HEALTHCHECK --interval=30s --timeout=10s --start-period=30s --retries=3 \
-    CMD curl -f "http://localhost:${PORT:-5001}/up" || exit 1
+    CMD curl -f "http://localhost:${PORT:-5001}/health" || exit 1
 
 CMD ["./bin/start"]

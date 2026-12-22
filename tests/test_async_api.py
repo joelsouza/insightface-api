@@ -246,3 +246,32 @@ class TestAsyncRequestId:
         response = await async_client.get("/")
         assert "X-Request-ID" in response.headers
         assert len(response.headers["X-Request-ID"]) == 8
+
+
+class TestProbes:
+    """Tests for how probes report state and stay out of New Relic."""
+
+    @pytest.mark.asyncio
+    async def test_health_fails_when_the_model_failed_to_load(
+        self, async_app
+    ) -> None:
+        """The Docker probe uses /health, so it must fail without a model."""
+        manager = async_app.config["model_manager"]
+        manager.is_loaded = False
+        manager._initialization_error = "model file missing"
+
+        async with async_app.test_client() as client:
+            assert (await client.get("/health")).status_code == 503
+            assert (await client.get("/up")).status_code == 200
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("path", "ignored"), [("/up", True), ("/health", True), ("/", False)]
+    )
+    async def test_probes_are_ignored_by_newrelic(
+        self, async_client, path: str, ignored: bool
+    ) -> None:
+        """Probes run every 30 seconds and would skew the response times."""
+        with patch("src.app_async.ignore_transaction") as ignore:
+            await async_client.get(path)
+        assert ignore.called is ignored

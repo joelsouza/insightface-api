@@ -130,8 +130,9 @@ All inherit from `APIError` with `status_code` and `error_code` attributes.
 ## Observability
 
 The production async app is explicitly wrapped for New Relic in `get_app()`.
-It names transactions by Quart endpoint and ignores `/up`, which is a Docker
-probe. The wrapper's `__call__` is a plain function, so `bin/start` runs
+It names transactions by Quart endpoint and ignores `/up` and `/health`.
+The Docker probe uses `/health`, because `/up` returns 200 even when the model
+failed to load. The wrapper's `__call__` is a plain function, so `bin/start` runs
 Uvicorn with `--interface asgi3`. With `auto`, Uvicorn picks ASGI2 and every
 request fails with `_bind_receive_send() missing 2 required positional
 arguments`.

@@ -294,7 +294,7 @@ def _register_request_hooks(app: Quart) -> None:
             "in_flight": None,
         }
 
-        if request.path == "/up":
+        if request.path in ("/up", "/health"):
             ignore_transaction()
         elif request.endpoint:
             set_transaction_name(request.endpoint, group="Quart")
