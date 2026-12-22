@@ -64,6 +64,7 @@ All config via Pydantic BaseSettings in `src/config/settings.py`:
 
 ```bash
 PORT=5001
+MAX_IMAGE_PIXELS=100000000       # Largest image accepted; checked before decoding
 MAX_IMAGE_DIMENSION=640          # det_size for model
 DETECTION_THRESHOLD=0.5          # Face confidence 0-1
 DETECTION_FALLBACK_SIZE=320      # Second detection size when no face is found; 0 disables

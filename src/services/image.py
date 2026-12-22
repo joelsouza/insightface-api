@@ -7,11 +7,13 @@ uploaded images before face detection.
 
 from __future__ import annotations
 
+import io
 import logging
 from typing import Any
 
 import cv2
 import numpy as np
+from PIL import Image
 from pydantic import ValidationError
 from werkzeug.datastructures import FileStorage
 
@@ -57,6 +59,45 @@ def verify_magic_bytes(file_bytes: bytes) -> str:
     raise ImageValidationError(
         "Invalid image format. Supported formats: JPEG, PNG, GIF, WebP, BMP"
     )
+
+
+def read_image_size(file_bytes: bytes, max_pixels: int) -> tuple[int, int]:
+    """
+    Read the image size from the header and refuse images that are too big.
+
+    A 2.5MB PNG can declare 30000x30000 pixels and take 2.7GB once decoded, so
+    the file size limit does not bound memory. `PIL.Image.open` is lazy: it
+    parses the header and stops, so this check costs almost nothing.
+
+    Args:
+        file_bytes: Raw image bytes
+        max_pixels: Largest accepted width x height
+
+    Returns:
+        (width, height) as stored in the file
+
+    Raises:
+        ImageValidationError: If the image has too many pixels
+        ImageDecodeError: If the header cannot be read. Decoding without a
+            known size would bypass the limit.
+    """
+    try:
+        with Image.open(io.BytesIO(file_bytes)) as img:
+            width, height = img.size
+    except Image.DecompressionBombError:
+        raise ImageValidationError(
+            f"Image too large. Maximum is {max_pixels} pixels."
+        )
+    except Exception as e:
+        raise ImageDecodeError(
+            "Failed to decode image. File may be corrupted."
+        ) from e
+
+    if width * height > max_pixels:
+        raise ImageValidationError(
+            f"Image too large: {width}x{height}. Maximum is {max_pixels} pixels."
+        )
+    return width, height
 
 
 def validate_image_file(file: FileStorage, max_size: int) -> ImageInput:
@@ -113,7 +154,9 @@ def validate_image_file(file: FileStorage, max_size: int) -> ImageInput:
         raise RequestValidationError(f"Invalid file: {error_msg}")
 
 
-def decode_image(file_bytes: bytes) -> np.ndarray:
+def decode_image(
+    file_bytes: bytes, max_pixels: int = 100_000_000
+) -> np.ndarray:
     """
     Decode image bytes into a numpy array.
 
@@ -123,12 +166,14 @@ def decode_image(file_bytes: bytes) -> np.ndarray:
 
     Args:
         file_bytes: Raw image bytes (JPEG, PNG, etc.)
+        max_pixels: Largest accepted width x height
 
     Returns:
         BGR image as numpy array with shape (height, width, 3)
 
     Raises:
-        ImageValidationError: If file doesn't match supported image format
+        ImageValidationError: If the format is unsupported or the image is
+            too large
         ImageDecodeError: If decoding fails (invalid or corrupted image)
 
     Example:
@@ -138,6 +183,7 @@ def decode_image(file_bytes: bytes) -> np.ndarray:
     """
     # Verify magic bytes before attempting decode
     verify_magic_bytes(file_bytes)
+    read_image_size(file_bytes, max_pixels)
 
     nparr = np.frombuffer(file_bytes, np.uint8)
     image = cv2.imdecode(nparr, cv2.IMREAD_COLOR)

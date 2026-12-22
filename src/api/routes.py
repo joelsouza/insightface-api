@@ -168,7 +168,7 @@ def represent() -> tuple[Response, int]:
 
     # Read and decode image
     file_bytes = image_file.read()
-    image = decode_image(file_bytes)
+    image = decode_image(file_bytes, settings.max_image_pixels)
 
     # Validate dimensions
     validate_image_dimensions(image, settings.max_image_dimension)

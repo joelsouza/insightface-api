@@ -8,13 +8,15 @@ when the image was decoded at half resolution.
 
 from __future__ import annotations
 
-from unittest.mock import MagicMock
+import struct
+import zlib
+from unittest.mock import MagicMock, patch
 
 import numpy as np
 import pytest
 
 from src.config import Settings
-from src.exceptions import ImageValidationError
+from src.exceptions import ImageDecodeError, ImageValidationError
 from src.services import extract_face_data, process_image
 
 
@@ -88,6 +90,55 @@ class TestProcessImage:
         assert result.align_ms >= 0.0
         assert result.embed_ms >= 0.0
         assert result.extract_ms >= 0.0
+
+
+def png_header(width: int, height: int) -> bytes:
+    """Build a tiny PNG that declares the given size."""
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        crc = struct.pack(">I", zlib.crc32(kind + data))
+        return struct.pack(">I", len(data)) + kind + data + crc
+
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", ihdr)
+        + chunk(b"IDAT", zlib.compress(b"\0"))
+        + chunk(b"IEND", b"")
+    )
+
+
+class TestPixelLimit:
+    """Tests for refusing huge images before they are decoded."""
+
+    # 12000x12000 is over our limit only; 30000x30000 is over Pillow's too.
+    @pytest.mark.parametrize("side", [12000, 30000])
+    def test_rejects_huge_images_without_decoding(
+        self, side: int, settings: Settings, model_manager: MagicMock
+    ) -> None:
+        """Test that a decompression bomb never reaches the decoder."""
+        with patch("src.services.pipeline.cv2.imdecode") as imdecode:
+            with pytest.raises(ImageValidationError, match="too large"):
+                process_image(png_header(side, side), model_manager, settings)
+        imdecode.assert_not_called()
+
+    def test_rejects_unreadable_header_without_decoding(
+        self, settings: Settings, model_manager: MagicMock
+    ) -> None:
+        """Test that an unknown size does not bypass the limit."""
+        with patch("src.services.pipeline.cv2.imdecode") as imdecode:
+            with pytest.raises(ImageDecodeError):
+                process_image(b"\xff\xd8\xffgarbage", model_manager, settings)
+        imdecode.assert_not_called()
+
+    def test_limit_is_configurable(
+        self, jpeg_bytes: bytes, model_manager: MagicMock
+    ) -> None:
+        """Test that a 200x200 image is refused under a smaller limit."""
+        with pytest.raises(ImageValidationError):
+            process_image(
+                jpeg_bytes, model_manager, Settings(max_image_pixels=39_999)
+            )
 
 
 class TestEmbeddingRounding:

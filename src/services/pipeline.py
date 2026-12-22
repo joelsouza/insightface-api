@@ -9,19 +9,18 @@ connections and answer health checks while a 12 MP JPEG is being decoded.
 
 from __future__ import annotations
 
-import io
 import time
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING
 
 import cv2
 import numpy as np
-from PIL import Image
 
 from src.exceptions import ImageDecodeError
 from src.models import FaceEmbedding
 from src.services.image import (
     extract_face_data,
+    read_image_size,
     validate_image_dimensions,
     verify_magic_bytes,
 )
@@ -59,28 +58,9 @@ class PipelineResult:
     downscaled: bool
 
 
-def _read_header_size(file_bytes: bytes) -> Optional[tuple[int, int]]:
-    """
-    Read image dimensions from the file header without decoding pixels.
-
-    `PIL.Image.open` is lazy: it parses the header and stops.
-
-    Args:
-        file_bytes: Raw image bytes
-
-    Returns:
-        (width, height), or None if the header could not be read
-    """
-    try:
-        with Image.open(io.BytesIO(file_bytes)) as img:
-            return img.size
-    except Exception:
-        return None
-
-
 def _decode(
     file_bytes: bytes, image_format: str, settings: Settings
-) -> tuple[np.ndarray, int, Optional[tuple[int, int]]]:
+) -> tuple[np.ndarray, int, tuple[int, int]]:
     """
     Decode image bytes, halving the resolution when the image is far too big.
 
@@ -95,19 +75,19 @@ def _decode(
         settings: Application settings
 
     Returns:
-        (BGR image, scale factor back to original pixels, header size or None)
+        (BGR image, scale factor back to original pixels, header size)
 
     Raises:
+        ImageValidationError: If the image has too many pixels
         ImageDecodeError: If decoding fails or the image is not 3-channel
     """
-    header_size = _read_header_size(file_bytes)
+    header_size = read_image_size(file_bytes, settings.max_image_pixels)
 
     scale = 1
     flags = cv2.IMREAD_COLOR
-    if image_format == "jpeg" and header_size is not None:
-        if max(header_size) >= 4 * settings.max_image_dimension:
-            scale = 2
-            flags = cv2.IMREAD_REDUCED_COLOR_2
+    if image_format == "jpeg" and max(header_size) >= 4 * settings.max_image_dimension:
+        scale = 2
+        flags = cv2.IMREAD_REDUCED_COLOR_2
 
     nparr = np.frombuffer(file_bytes, np.uint8)
     image = cv2.imdecode(nparr, flags)
@@ -140,7 +120,8 @@ def process_image(
         PipelineResult with extracted faces, image size, and timings
 
     Raises:
-        ImageValidationError: If the format is unsupported or the image is tiny
+        ImageValidationError: If the format is unsupported, or the image is
+            too small or too large
         ImageDecodeError: If decoding fails
         ModelNotReadyError: If the model is not loaded
 
@@ -168,10 +149,7 @@ def process_image(
             if getattr(face, "kps", None) is not None:
                 face.kps = face.kps * scale
 
-    if header_size is not None:
-        width, height = header_size
-    else:
-        height, width = image.shape[0] * scale, image.shape[1] * scale
+    width, height = header_size
 
     extract_start = time.perf_counter()
     extracted_faces = [

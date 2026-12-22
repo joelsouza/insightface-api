@@ -40,6 +40,8 @@ class Settings(BaseSettings):
     Attributes:
         port: Server port (default: 5001)
         max_content_length: Maximum upload size in bytes (default: 16MB)
+        max_image_pixels: Largest image accepted, in pixels, checked before
+            decoding (default: 100 million, about 300MB decoded)
         max_image_dimension: Maximum image width/height for processing (default: 640)
         detection_threshold: Minimum confidence for face detection (default: 0.5)
         detection_fallback_size: Smaller detection size tried when no face is
@@ -73,6 +75,9 @@ class Settings(BaseSettings):
 
     port: int = Field(default=5001, ge=1, le=65535)
     max_content_length: int = Field(default=16 * 1024 * 1024, ge=1024)
+    # Pillow refuses to open anything above ~179 million pixels, so a higher
+    # limit here would have no effect.
+    max_image_pixels: int = Field(default=100_000_000, ge=100, le=178_000_000)
     max_image_dimension: int = Field(default=640, ge=64, le=4096)
     detection_threshold: float = Field(default=0.5, ge=0.0, le=1.0)
     detection_fallback_size: int = Field(default=320, ge=0, le=4096, multiple_of=32)

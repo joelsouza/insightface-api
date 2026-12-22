@@ -42,6 +42,7 @@ Set environment variables to customize behavior:
 ```bash
 PORT=5001                              # Server port
 LOG_LEVEL=INFO                         # Logging verbosity
+MAX_IMAGE_PIXELS=100000000             # Largest image accepted (width x height)
 MAX_IMAGE_DIMENSION=640                # Image resolution for detection
 DETECTION_THRESHOLD=0.5                # Face confidence threshold (0-1)
 DETECTION_FALLBACK_SIZE=320            # Second try when no face is found (close-ups); 0 disables
