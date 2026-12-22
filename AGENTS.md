@@ -44,6 +44,8 @@ Both use the factory pattern via `get_app()` callable for Uvicorn compatibility.
 
 **Batched recognition**: `w600k_r50.onnx` has a dynamic batch dimension. All faces in an image are cropped and embedded in one ONNX call rather than one call per face.
 
+**Second detection pass for close-ups**: At 640 the detector misses a face that fills the frame. When the first pass finds nothing, `_FaceEngine` tries again at `DETECTION_FALLBACK_SIZE`. Only images with no face in the first pass pay for it.
+
 **One thread-pool job per request**: `src/services/pipeline.py` runs decode, validation, inference, and extraction together in a worker thread. Decoding a 12 MP JPEG takes 80-150ms and must never run on the event loop.
 
 **Bounded in-flight requests**: `InferenceExecutor` admits `INFERENCE_POOL_SIZE + INFERENCE_MAX_QUEUE` requests and rejects the rest with 503 and `Retry-After`. `asyncio.wait_for` cannot cancel a running thread, so unbounded queueing only makes every request time out.
@@ -64,6 +66,7 @@ All config via Pydantic BaseSettings in `src/config/settings.py`:
 PORT=5001
 MAX_IMAGE_DIMENSION=640          # det_size for model
 DETECTION_THRESHOLD=0.5          # Face confidence 0-1
+DETECTION_FALLBACK_SIZE=320      # Second detection size when no face is found; 0 disables
 EXECUTION_PROVIDER=CPUExecutionProvider  # or CUDAExecutionProvider, TensorrtExecutionProvider
 LOG_LEVEL=INFO
 

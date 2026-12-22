@@ -44,6 +44,7 @@ PORT=5001                              # Server port
 LOG_LEVEL=INFO                         # Logging verbosity
 MAX_IMAGE_DIMENSION=640                # Image resolution for detection
 DETECTION_THRESHOLD=0.5                # Face confidence threshold (0-1)
+DETECTION_FALLBACK_SIZE=320            # Second try when no face is found (close-ups); 0 disables
 EXECUTION_PROVIDER=CPUExecutionProvider  # CPUExecutionProvider, CUDAExecutionProvider, TensorrtExecutionProvider
 NEW_RELIC_LICENSE_KEY=your_key         # Optional: starts the New Relic agent in the container
 NEW_RELIC_APP_NAME="InsightFace API"   # Optional: New Relic application name

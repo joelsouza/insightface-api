@@ -42,6 +42,8 @@ class Settings(BaseSettings):
         max_content_length: Maximum upload size in bytes (default: 16MB)
         max_image_dimension: Maximum image width/height for processing (default: 640)
         detection_threshold: Minimum confidence for face detection (default: 0.5)
+        detection_fallback_size: Smaller detection size tried when no face is
+            found, for close-up photos. 0 disables it (default: 320)
         model_name: InsightFace model to use (default: buffalo_l)
         model_root: Directory for model cache (default: ./insightface)
         execution_provider: ONNX execution provider (default: CPU)
@@ -73,6 +75,7 @@ class Settings(BaseSettings):
     max_content_length: int = Field(default=16 * 1024 * 1024, ge=1024)
     max_image_dimension: int = Field(default=640, ge=64, le=4096)
     detection_threshold: float = Field(default=0.5, ge=0.0, le=1.0)
+    detection_fallback_size: int = Field(default=320, ge=0, le=4096, multiple_of=32)
     model_name: str = Field(default="buffalo_l")
     model_root: str = Field(default="./insightface")
     execution_provider: ExecutionProvider = Field(default=ExecutionProvider.CPU)
