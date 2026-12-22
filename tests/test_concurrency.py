@@ -278,7 +278,8 @@ class TestInferenceExecutorBackPressure:
         def fail():
             raise ValueError("boom")
 
-        for _ in range(3):
+        # Many fast jobs: the slot must be free as soon as the result is seen.
+        for _ in range(500):
             with pytest.raises(ValueError):
                 await executor.run(fail)
         assert executor.in_flight == 0

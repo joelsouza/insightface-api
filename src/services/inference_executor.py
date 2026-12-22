@@ -7,6 +7,7 @@ inference operations without blocking the event loop.
 from __future__ import annotations
 
 import asyncio
+import threading
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from typing import Any, Callable, Optional, TypeVar
@@ -63,13 +64,14 @@ class InferenceExecutor:
         self._timeout = timeout
         self._max_workers = max_workers
         self._max_queue = max_queue
-        self._slots = asyncio.Semaphore(max_workers + max_queue)
         self._is_shutdown = False
         self.submitted = 0
         self.rejected = 0
         self.timed_out = 0
         self.completed = 0
         self._in_flight = 0
+        # Slots are taken in the event loop and given back in worker threads.
+        self._slots_lock = threading.Lock()
 
     @property
     def timeout(self) -> float:
@@ -122,7 +124,7 @@ class InferenceExecutor:
         if self._is_shutdown:
             raise RuntimeError("Executor has been shut down")
 
-        if self._slots.locked():
+        if not self._take_slot():
             self.rejected += 1
             raise ServiceOverloadedError(
                 f"Server is at capacity ({self.capacity} requests in flight), "
@@ -130,18 +132,29 @@ class InferenceExecutor:
             )
 
         effective_timeout = timeout if timeout is not None else self._timeout
-        loop = asyncio.get_running_loop()
 
-        # Never waits: the check above ran in the same event loop step.
-        await self._slots.acquire()
         self.submitted += 1
-        self._in_flight += 1
         queued_at = time.perf_counter()
 
+        # The slot belongs to the job, not to the request. A timeout or a client
+        # disconnect ends the request, but a running thread keeps its CPU, so
+        # its slot stays taken until the function returns. Releasing it here,
+        # before the future gets its result, means a caller that has the result
+        # always finds the slot free.
         def run_submitted() -> T:
-            if stats is not None:
-                stats["queue_wait_ms"] = (time.perf_counter() - queued_at) * 1000
-            return func(*args, **kwargs)
+            try:
+                if stats is not None:
+                    stats["queue_wait_ms"] = (
+                        time.perf_counter() - queued_at
+                    ) * 1000
+                return func(*args, **kwargs)
+            finally:
+                self._release_slot()
+
+        def on_done(future: Future[T]) -> None:
+            # A job cancelled while it was queued never reaches run_submitted.
+            if future.cancelled():
+                self._release_slot()
 
         try:
             job = self._executor.submit(run_submitted)
@@ -149,18 +162,6 @@ class InferenceExecutor:
             self._release_slot()
             raise
 
-        def on_done(_: Future[T]) -> None:
-            # Runs in the worker thread, or in the loop thread if the job was
-            # cancelled while it was still queued.
-            try:
-                loop.call_soon_threadsafe(self._release_slot)
-            except RuntimeError:
-                pass  # The loop is closed, so nobody waits for a slot.
-
-        # The slot belongs to the job, not to the request. A timeout or a client
-        # disconnect ends the request, but a running thread keeps its CPU, so
-        # its slot must stay taken until the thread is really free. Registered
-        # before wrap_future, so the slot is free before the result is seen.
         job.add_done_callback(on_done)
 
         try:
@@ -178,10 +179,18 @@ class InferenceExecutor:
         self.completed += 1
         return result
 
+    def _take_slot(self) -> bool:
+        """Take one slot, or return False if none is free."""
+        with self._slots_lock:
+            if self._in_flight >= self.capacity:
+                return False
+            self._in_flight += 1
+            return True
+
     def _release_slot(self) -> None:
-        """Give back one slot. Must run in the event loop thread."""
-        self._in_flight -= 1
-        self._slots.release()
+        """Give back one slot. Safe to call from any thread."""
+        with self._slots_lock:
+            self._in_flight -= 1
 
     def shutdown(self, wait: bool = True) -> None:
         """Shutdown the thread pool.
