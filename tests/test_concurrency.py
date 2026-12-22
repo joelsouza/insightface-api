@@ -230,6 +230,61 @@ class TestInferenceExecutorBackPressure:
         executor.shutdown(wait=False)
 
     @pytest.mark.asyncio
+    async def test_timed_out_job_keeps_its_slot_until_the_thread_ends(self):
+        """Test that a busy thread is not counted as free capacity."""
+        executor = InferenceExecutor(max_workers=1, timeout=0.05, max_queue=0)
+        release = threading.Event()
+
+        with pytest.raises(InferenceTimeoutError):
+            await executor.run(release.wait, 5.0)
+
+        # The thread is still busy, so a new request is refused at once.
+        assert executor.in_flight == 1
+        with pytest.raises(ServiceOverloadedError):
+            await executor.run(lambda: "done")
+
+        release.set()
+        for _ in range(100):
+            if executor.in_flight == 0:
+                break
+            await asyncio.sleep(0.01)
+        assert await executor.run(lambda: "done", timeout=5.0) == "done"
+        executor.shutdown(wait=False)
+
+    @pytest.mark.asyncio
+    async def test_job_that_times_out_in_the_queue_frees_its_slot(self):
+        """Test that a queued job is cancelled and never runs."""
+        executor = InferenceExecutor(max_workers=1, timeout=5.0, max_queue=1)
+        release = threading.Event()
+        ran = threading.Event()
+
+        running = asyncio.create_task(executor.run(release.wait, 5.0))
+        await asyncio.sleep(0.02)
+        with pytest.raises(InferenceTimeoutError):
+            await executor.run(ran.set, timeout=0.05)
+        await asyncio.sleep(0)
+
+        assert executor.in_flight == 1
+        release.set()
+        await running
+        executor.shutdown(wait=True)
+        assert not ran.is_set()
+
+    @pytest.mark.asyncio
+    async def test_failed_job_frees_its_slot(self):
+        """Test that an exception in the job does not leak a slot."""
+        executor = InferenceExecutor(max_workers=1, timeout=5.0, max_queue=0)
+
+        def fail():
+            raise ValueError("boom")
+
+        for _ in range(3):
+            with pytest.raises(ValueError):
+                await executor.run(fail)
+        assert executor.in_flight == 0
+        executor.shutdown(wait=False)
+
+    @pytest.mark.asyncio
     async def test_capacity_reports_workers_plus_queue(self):
         """Test that capacity is the sum of pool size and queue size."""
         executor = InferenceExecutor(max_workers=4, timeout=5.0, max_queue=16)

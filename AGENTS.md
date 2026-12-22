@@ -48,7 +48,7 @@ Both use the factory pattern via `get_app()` callable for Uvicorn compatibility.
 
 **One thread-pool job per request**: `src/services/pipeline.py` runs decode, validation, inference, and extraction together in a worker thread. Decoding a 12 MP JPEG takes 80-150ms and must never run on the event loop.
 
-**Bounded in-flight requests**: `InferenceExecutor` admits `INFERENCE_POOL_SIZE + INFERENCE_MAX_QUEUE` requests and rejects the rest with 503 and `Retry-After`. `asyncio.wait_for` cannot cancel a running thread, so unbounded queueing only makes every request time out.
+**Bounded in-flight requests**: `InferenceExecutor` admits `INFERENCE_POOL_SIZE + INFERENCE_MAX_QUEUE` requests and rejects the rest with 503 and `Retry-After`. `asyncio.wait_for` cannot cancel a running thread, so unbounded queueing only makes every request time out. A slot belongs to the job, not to the request: after a timeout it stays taken until the thread is free.
 
 ### Request Flow
 1. Input → `src/api/routes_async.py`: multipart `image_file`, or `image_url` (JSON body or form field). Exactly one is required.

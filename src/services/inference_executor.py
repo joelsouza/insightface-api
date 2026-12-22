@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from typing import Any, Callable, Optional, TypeVar
 
 from src.exceptions import InferenceTimeoutError, ServiceOverloadedError
@@ -93,7 +93,7 @@ class InferenceExecutor:
 
     @property
     def in_flight(self) -> int:
-        """Return the number of accepted requests not yet finished."""
+        """Return the number of jobs queued or still running in a thread."""
         return self._in_flight
 
     async def run(
@@ -132,39 +132,56 @@ class InferenceExecutor:
         effective_timeout = timeout if timeout is not None else self._timeout
         loop = asyncio.get_running_loop()
 
-        async with self._slots:
-            self.submitted += 1
-            self._in_flight += 1
-            queued_at = time.perf_counter()
+        # Never waits: the check above ran in the same event loop step.
+        await self._slots.acquire()
+        self.submitted += 1
+        self._in_flight += 1
+        queued_at = time.perf_counter()
 
-            def run_submitted() -> T:
-                if stats is not None:
-                    stats["queue_wait_ms"] = (
-                        time.perf_counter() - queued_at
-                    ) * 1000
-                return func(*args, **kwargs)
+        def run_submitted() -> T:
+            if stats is not None:
+                stats["queue_wait_ms"] = (time.perf_counter() - queued_at) * 1000
+            return func(*args, **kwargs)
 
+        try:
+            job = self._executor.submit(run_submitted)
+        except BaseException:
+            self._release_slot()
+            raise
+
+        def on_done(_: Future[T]) -> None:
+            # Runs in the worker thread, or in the loop thread if the job was
+            # cancelled while it was still queued.
             try:
-                result = await asyncio.wait_for(
-                    loop.run_in_executor(
-                        self._executor,
-                        run_submitted,
-                    ),
-                    timeout=effective_timeout,
-                )
-            except asyncio.TimeoutError:
-                self.timed_out += 1
-                raise InferenceTimeoutError(
-                    f"Inference operation timed out after {effective_timeout}s"
-                )
-            except Exception:
-                self.completed += 1
-                raise
-            else:
-                self.completed += 1
-                return result
-            finally:
-                self._in_flight -= 1
+                loop.call_soon_threadsafe(self._release_slot)
+            except RuntimeError:
+                pass  # The loop is closed, so nobody waits for a slot.
+
+        # The slot belongs to the job, not to the request. A timeout or a client
+        # disconnect ends the request, but a running thread keeps its CPU, so
+        # its slot must stay taken until the thread is really free. Registered
+        # before wrap_future, so the slot is free before the result is seen.
+        job.add_done_callback(on_done)
+
+        try:
+            result = await asyncio.wait_for(
+                asyncio.wrap_future(job), timeout=effective_timeout
+            )
+        except asyncio.TimeoutError:
+            self.timed_out += 1
+            raise InferenceTimeoutError(
+                f"Inference operation timed out after {effective_timeout}s"
+            )
+        except Exception:
+            self.completed += 1
+            raise
+        self.completed += 1
+        return result
+
+    def _release_slot(self) -> None:
+        """Give back one slot. Must run in the event loop thread."""
+        self._in_flight -= 1
+        self._slots.release()
 
     def shutdown(self, wait: bool = True) -> None:
         """Shutdown the thread pool.
