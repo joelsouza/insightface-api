@@ -85,6 +85,8 @@ class _FaceEngine:
         det: Detection model (`RetinaFace`)
         rec: Recognition model (`ArcFaceONNX`)
         det_size: Detection input size in pixels (square)
+        fallback_size: Smaller input size tried when the first pass finds no
+            face. 0 disables the second pass.
     """
 
     def __init__(
@@ -94,12 +96,39 @@ class _FaceEngine:
         face_cls: Any,
         face_align: Any,
         det_size: int,
+        fallback_size: int = 0,
     ) -> None:
         self.det = det
         self.rec = rec
         self._face_cls = face_cls
         self._face_align = face_align
         self.det_size = det_size
+        # A second pass only helps when it is smaller than the first one.
+        self.fallback_size = fallback_size if fallback_size < det_size else 0
+
+    def _detect(self, img: np.ndarray, max_num: int) -> tuple[Any, Any]:
+        """
+        Detect faces, with a second pass at a smaller size if none are found.
+
+        The detector misses a face that fills the whole frame, because the
+        face is larger than its biggest anchors. A smaller input brings that
+        face back into range. Images that already have a face do not pay for
+        the second pass.
+
+        Args:
+            img: BGR image as numpy array
+            max_num: Maximum faces to return (0 means no limit)
+
+        Returns:
+            (bounding boxes with scores, keypoints)
+        """
+        bboxes, kpss = self.det.detect(img, max_num=max_num, metric="default")
+        if bboxes.shape[0] == 0 and self.fallback_size:
+            size = (self.fallback_size, self.fallback_size)
+            bboxes, kpss = self.det.detect(
+                img, input_size=size, max_num=max_num, metric="default"
+            )
+        return bboxes, kpss
 
     def get(
         self,
@@ -118,7 +147,7 @@ class _FaceEngine:
             List of `insightface.app.common.Face` objects
         """
         detect_start = time.perf_counter()
-        bboxes, kpss = self.det.detect(img, max_num=max_num, metric="default")
+        bboxes, kpss = self._detect(img, max_num)
         if timings is not None:
             timings["detect_ms"] = (time.perf_counter() - detect_start) * 1000
 
@@ -171,6 +200,9 @@ class _FaceEngine:
         """
         blank_det = np.zeros((self.det_size, self.det_size, 3), dtype=np.uint8)
         self.det.detect(blank_det, max_num=0, metric="default")
+        if self.fallback_size:
+            size = (self.fallback_size, self.fallback_size)
+            self.det.detect(blank_det, input_size=size, max_num=0, metric="default")
 
         blank_rec = np.zeros(
             (RECOGNITION_IMAGE_SIZE, RECOGNITION_IMAGE_SIZE, 3), dtype=np.uint8
@@ -290,6 +322,7 @@ class ModelManager:
                     face_cls=common.Face,
                     face_align=face_align,
                     det_size=det_size,
+                    fallback_size=self.settings.detection_fallback_size,
                 )
                 self.model.warmup()
 

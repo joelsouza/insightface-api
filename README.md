@@ -42,8 +42,10 @@ Set environment variables to customize behavior:
 ```bash
 PORT=5001                              # Server port
 LOG_LEVEL=INFO                         # Logging verbosity
+MAX_IMAGE_PIXELS=100000000             # Largest image accepted (width x height)
 MAX_IMAGE_DIMENSION=640                # Image resolution for detection
 DETECTION_THRESHOLD=0.5                # Face confidence threshold (0-1)
+DETECTION_FALLBACK_SIZE=320            # Second try when no face is found (close-ups); 0 disables
 EXECUTION_PROVIDER=CPUExecutionProvider  # CPUExecutionProvider, CUDAExecutionProvider, TensorrtExecutionProvider
 NEW_RELIC_LICENSE_KEY=your_key         # Optional: starts the New Relic agent in the container
 NEW_RELIC_APP_NAME="InsightFace API"   # Optional: New Relic application name
@@ -53,7 +55,7 @@ NEW_RELIC_ENVIRONMENT=production       # Optional: newrelic.ini section to apply
 ### Observability
 
 The production Quart application is wrapped by the New Relic agent. It names
-transactions by route and ignores the `/up` Docker probe. Each `/represent`
+transactions by route and ignores the `/up` and `/health` probes. Each `/represent`
 request emits one `FaceRepresent` event with request, image, pipeline, queue,
 and response data. New Relic forwards application logs with `request_id` and
 `input_mode` fields.

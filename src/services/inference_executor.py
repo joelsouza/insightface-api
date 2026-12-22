@@ -7,8 +7,9 @@ inference operations without blocking the event loop.
 from __future__ import annotations
 
 import asyncio
+import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from typing import Any, Callable, Optional, TypeVar
 
 from src.exceptions import InferenceTimeoutError, ServiceOverloadedError
@@ -63,13 +64,14 @@ class InferenceExecutor:
         self._timeout = timeout
         self._max_workers = max_workers
         self._max_queue = max_queue
-        self._slots = asyncio.Semaphore(max_workers + max_queue)
         self._is_shutdown = False
         self.submitted = 0
         self.rejected = 0
         self.timed_out = 0
         self.completed = 0
         self._in_flight = 0
+        # Slots are taken in the event loop and given back in worker threads.
+        self._slots_lock = threading.Lock()
 
     @property
     def timeout(self) -> float:
@@ -93,7 +95,7 @@ class InferenceExecutor:
 
     @property
     def in_flight(self) -> int:
-        """Return the number of accepted requests not yet finished."""
+        """Return the number of jobs queued or still running in a thread."""
         return self._in_flight
 
     async def run(
@@ -122,7 +124,7 @@ class InferenceExecutor:
         if self._is_shutdown:
             raise RuntimeError("Executor has been shut down")
 
-        if self._slots.locked():
+        if not self._take_slot():
             self.rejected += 1
             raise ServiceOverloadedError(
                 f"Server is at capacity ({self.capacity} requests in flight), "
@@ -130,41 +132,65 @@ class InferenceExecutor:
             )
 
         effective_timeout = timeout if timeout is not None else self._timeout
-        loop = asyncio.get_running_loop()
 
-        async with self._slots:
-            self.submitted += 1
-            self._in_flight += 1
-            queued_at = time.perf_counter()
+        self.submitted += 1
+        queued_at = time.perf_counter()
 
-            def run_submitted() -> T:
+        # The slot belongs to the job, not to the request. A timeout or a client
+        # disconnect ends the request, but a running thread keeps its CPU, so
+        # its slot stays taken until the function returns. Releasing it here,
+        # before the future gets its result, means a caller that has the result
+        # always finds the slot free.
+        def run_submitted() -> T:
+            try:
                 if stats is not None:
                     stats["queue_wait_ms"] = (
                         time.perf_counter() - queued_at
                     ) * 1000
                 return func(*args, **kwargs)
-
-            try:
-                result = await asyncio.wait_for(
-                    loop.run_in_executor(
-                        self._executor,
-                        run_submitted,
-                    ),
-                    timeout=effective_timeout,
-                )
-            except asyncio.TimeoutError:
-                self.timed_out += 1
-                raise InferenceTimeoutError(
-                    f"Inference operation timed out after {effective_timeout}s"
-                )
-            except Exception:
-                self.completed += 1
-                raise
-            else:
-                self.completed += 1
-                return result
             finally:
-                self._in_flight -= 1
+                self._release_slot()
+
+        def on_done(future: Future[T]) -> None:
+            # A job cancelled while it was queued never reaches run_submitted.
+            if future.cancelled():
+                self._release_slot()
+
+        try:
+            job = self._executor.submit(run_submitted)
+        except BaseException:
+            self._release_slot()
+            raise
+
+        job.add_done_callback(on_done)
+
+        try:
+            result = await asyncio.wait_for(
+                asyncio.wrap_future(job), timeout=effective_timeout
+            )
+        except asyncio.TimeoutError:
+            self.timed_out += 1
+            raise InferenceTimeoutError(
+                f"Inference operation timed out after {effective_timeout}s"
+            )
+        except Exception:
+            self.completed += 1
+            raise
+        self.completed += 1
+        return result
+
+    def _take_slot(self) -> bool:
+        """Take one slot, or return False if none is free."""
+        with self._slots_lock:
+            if self._in_flight >= self.capacity:
+                return False
+            self._in_flight += 1
+            return True
+
+    def _release_slot(self) -> None:
+        """Give back one slot. Safe to call from any thread."""
+        with self._slots_lock:
+            self._in_flight -= 1
 
     def shutdown(self, wait: bool = True) -> None:
         """Shutdown the thread pool.

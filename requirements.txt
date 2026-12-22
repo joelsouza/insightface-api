@@ -2,27 +2,27 @@
 # Use this for Docker builds to minimize image size
 
 # Core ML dependencies
-insightface==2.0
+insightface==2.2
 onnxruntime==1.32.0
-numpy==2.5.3
-opencv-python-headless==5.0.0.93
+numpy==2.5.5
+opencv-python-headless==5.1.0.95
 
 # Web framework (async)
 quart==0.23.1
-uvicorn[standard]==0.52.4
+uvicorn[standard]==0.58.0
 
 # HTTP client for the image_url input
-httpx==0.28.1
+httpx==0.29.0
 
 # Data validation
-pydantic==2.13.5
-pydantic-settings==2.15.0
+pydantic==2.14.4
+pydantic-settings==2.16.4
 
 # Monitoring
-newrelic==13.5.0
+newrelic==14.5.0
 
 # Used directly by src/services/pipeline.py
 Pillow==13.0.0
 
 # Required by insightface (transitive but pinned for reproducibility)
-tqdm==4.70.0
+tqdm==4.70.2
